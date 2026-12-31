@@ -1,0 +1,70 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connected University campaign planner</title>
+<style>
+:root{--ink:#14263d;--paper:#fff;--line:#c9d3df;--go:#0b6b57;--bad:#a3203a;--tint:#eef3f8}
+body{margin:0;font:16px/1.5 "Trebuchet MS",sans-serif;color:var(--ink);background:var(--paper)}
+header{background:var(--ink);color:#fff;padding:14px 24px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+main{max-width:860px;margin:auto;padding:16px}h2{font:700 1.4rem Georgia,serif;margin:28px 0 8px}
+label{display:block;margin:6px 0}input,textarea,select,button{font:inherit;padding:6px;box-sizing:border-box}
+label input:not([type=checkbox]),textarea{display:block;width:100%}
+button{background:var(--go);color:#fff;border:0;border-radius:4px;padding:7px 14px;cursor:pointer;margin:4px 4px 4px 0}
+button:disabled{opacity:.45}.item{border-top:1px solid var(--line);padding:10px 0}.bad{color:var(--bad)}
+#total{background:var(--tint);padding:10px;position:sticky;bottom:0}
+</style>
+<header><strong>Connected University campaign planner</strong>
+<select id="who" aria-label="Signed in as"><option value="demo-marketing">Maya (Marketing)</option><option value="demo-advisor">Arun (Admissions advisor)</option></select></header>
+<main id="app"></main>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
+let cur=null, all=[];
+$('#who').value=localStorage.who||'demo-marketing';
+$('#who').onchange=e=>{localStorage.who=e.target.value;cur=null;start()};
+async function api(path,method='GET',body){
+  const r=await fetch('/api/'+path,{method,headers:{'X-Token':$('#who').value,'Content-Type':'application/json'},body:body&&JSON.stringify(body)});
+  const d=await r.json(); if(!r.ok) throw Error(typeof d.detail=='string'?d.detail:'Check the fields and try again'); return d;
+}
+async function run(fn){try{await fn()}catch(e){alert(e.message)}}
+const step=(path,method,body)=>run(async()=>{cur=await api(path,method,body);await render()});
+async function start(){
+  try{await api('me');await render()}catch(e){$('#app').innerHTML=`<p class="bad">${esc(e.message)}</p>`}
+}
+async function render(){
+  all=await api('campaigns'); const log=await api('audit');
+  cur=cur?all.find(c=>c.id==cur.id):all.find(c=>c.id==localStorage.cid);
+  localStorage.cid=cur?cur.id:'';
+  const f=(n,l,t='text')=>`<label>${l}<input name="${n}" type="${t}" required ${t=='number'?'min="1"':''}></label>`;
+  let h=`<p><select id="pick"><option value="">New brief</option>${all.map(c=>`<option value="${c.id}" ${cur&&c.id==cur.id?'selected':''}>${esc(c.brief.title)} (${c.status})</option>`).join('')}</select></p>`;
+  if(!cur) h+=`<h2>Event brief</h2><form id="brief">${f('event_type','Event type')}${f('program','Program')}${f('title','Title')}${f('starts_at','Date and time','datetime-local')}${f('audience','Audience')}${f('goal','Registration goal','number')}${f('budget','Paid budget (USD)','number')}<button>Get recommendations</button></form>`;
+  else{
+    const c=cur, done=c.status=='launched';
+    h+=`<h2>Recommendations</h2>`+c.options.map(o=>`<div class="item"><label><input type="checkbox" data-ch="${o.channel}" data-cpr="${o.cpr}" ${(c.selected||[]).includes(o.channel)?'checked':''} ${done?'disabled':''}> <b>${o.label}</b></label>${esc(o.audience)}<br>${o.reason}<br>Budget $<input type="number" min="1" id="b-${o.channel}" value="${o.budget}" ${done?'disabled':''}> <span id="e-${o.channel}"></span></div>`).join('')+`<div id="total"></div>`;
+    if(!done) h+=`<button id="plan">Approve plan</button>`+(c.status=='plan_approved'?`<button id="gen">Generate drafts</button>`:'');
+    if(c.assets.length) h+=`<h2>Drafts</h2>`+c.assets.map(a=>`<div class="item" data-a="${a.id}"><b>${a.id}</b> ${a.approved?'(approved)':'(needs approval)'}
+      ${Object.entries(a.content).map(([k,v])=>`<label>${k}<textarea data-k="${k}" rows="${k=='fields'?10:2}" ${done?'disabled':''}>${esc(k=='fields'?JSON.stringify(v,null,1):v)}</textarea></label>`).join('')}
+      <div class="bad">${a.errors.map(esc).join('<br>')}</div>${done?'':`<button data-do="save">Save edit</button><button data-do="regenerate">Regenerate</button><button data-do="approve" ${a.errors.length||a.approved?'disabled':''}>Approve</button>`}</div>`).join('');
+    if(done) h+=`<h2>Now live</h2><ul>${c.live.map(x=>`<li>${x}</li>`).join('')}</ul>`;
+    else if(c.assets.length) h+=`<button id="launch" ${c.assets.every(a=>a.approved)?'':'disabled'}>Launch campaigns</button>`;
+  }
+  h+=`<h2>Audit log</h2>${log.map(l=>`<div>${esc(l.at)} ${esc(l.user)}: ${esc(l.action)}</div>`).join('')}`;
+  $('#app').innerHTML=h;
+  $('#pick').onchange=e=>{localStorage.cid=e.target.value;cur=null;run(render)};
+  if(!cur){$('#brief').onsubmit=e=>{e.preventDefault();step('campaigns','POST',Object.fromEntries(new FormData(e.target)))};return}
+  const base='campaigns/'+cur.id, picked=()=>[...document.querySelectorAll('[data-ch]:checked')];
+  const total=()=>{let spend=0,regs=0;
+    document.querySelectorAll('[data-ch]').forEach(x=>{const b=+$('#b-'+x.dataset.ch).value, r=Math.floor(b/x.dataset.cpr);$('#e-'+x.dataset.ch).textContent=`about ${r} registrations at $${x.dataset.cpr} each`;if(x.checked){spend+=b;regs+=r}});
+    $('#total').innerHTML=`Selected: $${spend} of $${cur.brief.budget}. Estimated ${regs} of ${cur.brief.goal} registrations.`};
+  $('#app').oninput=total; total();
+  if($('#plan')) $('#plan').onclick=()=>step(base+'/plan','POST',{budgets:Object.fromEntries(picked().map(x=>[x.dataset.ch,+$('#b-'+x.dataset.ch).value]))});
+  if($('#gen')) $('#gen').onclick=()=>step(base+'/drafts','POST');
+  if($('#launch')) $('#launch').onclick=()=>confirm('Launch all approved campaigns?')&&step(base+'/launch','POST',{confirm:true});
+  document.querySelectorAll('[data-a]').forEach(d=>{
+    // unsaved edits must be saved before approval
+    d.oninput=()=>{const b=d.querySelector('[data-do=approve]');if(b)b.disabled=true};
+    d.querySelectorAll('[data-do]').forEach(b=>b.onclick=()=>run(async()=>{
+      const url=`${base}/assets/${d.dataset.a}`;
+      if(b.dataset.do!='save') return step(`${url}/${b.dataset.do}`,'POST');
+      const content={};d.querySelectorAll('[data-k]').forEach(t=>content[t.dataset.k]=t.dataset.k=='fields'?JSON.parse(t.value):t.value);
+      await step(url,'PUT',{content})}))});
+}
+start();
+</script>
